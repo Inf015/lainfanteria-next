@@ -21,7 +21,9 @@ un PM (Oliver o una sesión de Claude Code haciendo de PM).
 | **PM** | Oliver / Claude Code principal | Escribir briefs, crear worktrees, correr el gate, push, abrir PR | Implementar la tarea que después va a QA (rompe la independencia) |
 | **Dev** | Subagente Claude | Editar código y tests **dentro de su worktree**, commitear en su rama | Push, PR, `supabase db push`, tocar `.env*`, salirse del alcance |
 | **QA** | Codex `exec -s read-only` | Leer código, correr lo que el sandbox permita, emitir veredicto y defectos | Modificar archivos, arreglar defectos, ver el razonamiento del dev (solo el diff y la entrega) |
-| **Dueño** | Oliver | Aprobar merge, aplicar migraciones, validar en producción | — |
+| **Dueño** | Oliver | **Validar funcionalmente antes de subir**, aprobar merge, aplicar migraciones, validar en producción | — |
+
+> **Quién valida qué.** El PM corre el gate **automático** (tipos, lint, tests, build, alcance) y coordina las rondas de QA. La **validación funcional** —abrir el panel, cargar datos, mirar la pantalla— la hace **Oliver**, no el PM: es lo que decide si algo sube a producción. Por eso cada tarea con interfaz entrega una **guía de validación** (`docs/pm/tareas/T-NNN/validar.md`): qué mirar, con qué datos y en qué orden, en pasos cortos. El PM solo reproduce en el navegador cuando QA reporta un defecto que necesita confirmarse.
 
 ## Flujo por tarea
 
