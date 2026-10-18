@@ -1,0 +1,19 @@
+# Pruebas del PM contra staging — T-008 ronda 3
+fecha: 2026-10-18 14:21:24 -0400
+HEAD código: ad8d9abff8abc83336098681ec9fef6f42d88953
+
+== Regresión: staging:copiar --si → 21/21 fotos; --verificar → "Staging coincide con prod."
+
+== CA-5 atomicidad con fallo inducido (reversible)
+Preparación: miembros(min id).nombre = 'MARCA-ROLLBACK-PM'; check (false) not valid en noticias (rechaza inserts nuevos).
+copiar --si → "Falló la escritura en staging; se hizo rollback y la base quedó como estaba:
+               new row for relation "noticias" violates check constraint "pm_fallo_inducido""; código de salida 1
+Después: la marca sigue ('MARCA-ROLLBACK-PM') ⇒ el truncate se deshizo; miembros 11, noticias 1, logros 32 (sin cambios).
+Limpieza: drop constraint; copiar --si → nombre vuelve a 'Oliver Infante'; --verificar → coincide.
+Reserva confirmada (diseño): las fotos ya subidas (upsert) no participan del rollback.
+
+== CA-8 migración pendiente real (reversible)
+Archivo temporal 0099_pm_prueba_migrar.sql (create table pm_prueba_migrar) — no commiteado.
+staging:migrar → "Applying migration 0099_pm_prueba_migrar.sql… Finished supabase db push." Destino: staging (wwvjrr…)
+Staging: to_regclass('public.pm_prueba_migrar') existe; schema_migrations tiene 0099.
+Limpieza: drop table + delete 0099 de schema_migrations + rm del archivo; --dry-run → "Remote database is up to date"; árbol limpio.
