@@ -1,0 +1,13 @@
+# Pruebas del PM contra staging — T-008 ronda 2
+fecha: 2026-10-18 14:13:24 -0400
+HEAD código: ca7e1eb8f5388bfacdbd405bbafa60ebca38e839
+
+== Regresión funcional tras el fix (cambió el camino de subida)
+staging:copiar --si → Fotos copiadas 21/21. --verificar → 19 líneas OK, "Staging coincide con prod."
+staging:migrar --dry-run → "Remote database is up to date." contra staging; la salida no contiene la contraseña (grep -F).
+
+== D03 en vivo: STAGING_DB_HOST malicioso en .env.staging.local (restaurado después)
+'aws-1-…pooler.supabase.com:5432/postgres?user=postgres.<ref-prod>&x=' → migrar y copiar: "menciona el ref de prod" (abortan sin conectar)
+'db.<ref-prod>.supabase.co'                                         → migrar y copiar: "menciona el ref de prod"
+'evil.example.com'                                                  → migrar y copiar: "no es un host aceptado"
+'…pooler…:5432/postgres?user=postgres.%7A<resto del ref-prod>&x='    → migrar: "no es un host aceptado" (la variante codificada de QA también cae)
