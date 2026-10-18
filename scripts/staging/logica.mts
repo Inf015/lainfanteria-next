@@ -422,6 +422,53 @@ export function filtrarHuerfanos(datos: DatosPorTabla): {
 }
 
 // ---------------------------------------------------------------------------
+// Enteros fuera del rango seguro (T-008-D04)
+// ---------------------------------------------------------------------------
+
+/**
+ * Un `bigint` de la base llega a JS como `number` (`JSON.parse`, o `Number()`
+ * sobre el texto de `pg`). Por encima de 2^53 − 1 ya llegó redondeado: copiarlo
+ * escribiría otro valor. Decisión del PM: **abortar**, no representarlo como
+ * texto. Un double ≥ 2^53 siempre es entero, así que basta con mirar los
+ * enteros que no son "seguros".
+ */
+function esEnteroInseguro(valor: unknown): boolean {
+  if (typeof valor === 'number') return Number.isInteger(valor) && !Number.isSafeInteger(valor);
+  if (Array.isArray(valor)) return valor.some(esEnteroInseguro);
+  if (valor && typeof valor === 'object') return Object.values(valor).some(esEnteroInseguro);
+  return false;
+}
+
+export interface EnteroInseguro {
+  tabla: string;
+  columna: string;
+  /** Valor de la pk de la fila, tal como llegó (si es la pk la insegura, ya viene redondeado). */
+  id: string;
+}
+
+/** Todo valor entero de las tablas copiadas que no es `Number.isSafeInteger`: PK, FK, `orden`… */
+export function enterosInseguros(datos: DatosPorTabla): EnteroInseguro[] {
+  const hallados: EnteroInseguro[] = [];
+  for (const espec of TABLAS) {
+    for (const fila of datos[espec.nombre] ?? []) {
+      for (const [columna, valor] of Object.entries(fila)) {
+        if (esEnteroInseguro(valor)) hallados.push({ tabla: espec.nombre, columna, id: String(fila[espec.pk]) });
+      }
+    }
+  }
+  return hallados;
+}
+
+export function describirInseguro(e: EnteroInseguro): string {
+  return `${e.tabla}.${e.columna} (id ${e.id}): entero fuera del rango seguro de JavaScript (±2^53 − 1), se copiaría redondeado.`;
+}
+
+/** Mismo criterio para los enteros que `pg` devuelve como texto (`bigint`). */
+export function enteroSeguroDeTexto(texto: unknown): boolean {
+  return typeof texto === 'string' && /^-?\d+$/.test(texto) && Number.isSafeInteger(Number(texto));
+}
+
+// ---------------------------------------------------------------------------
 // Paginación
 // ---------------------------------------------------------------------------
 

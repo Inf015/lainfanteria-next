@@ -21,7 +21,10 @@ import {
   armarSqlCopia,
   citarIdent,
   compararTabla,
+  describirInseguro,
   enParalelo,
+  enteroSeguroDeTexto,
+  enterosInseguros,
   fetchSoloSubida,
   filtrarHuerfanos,
   leerPaginado,
@@ -150,6 +153,10 @@ async function verificar(config: ConfigStaging, esperado: DatosPorTabla): Promis
   const reales = await leerTablas(staging);
   let ok = true;
 
+  const inseguros = enterosInseguros(reales);
+  for (const e of inseguros) console.log(`FALLA staging ${describirInseguro(e)}`);
+  ok &&= inseguros.length === 0;
+
   for (const espec of TABLAS) {
     const { faltan, sobran, distintas } = compararTabla(espec.pk, esperado[espec.nombre], reales[espec.nombre]);
     const bien = !faltan.length && !sobran.length && !distintas.length;
@@ -211,6 +218,11 @@ async function verificar(config: ConfigStaging, esperado: DatosPorTabla): Promis
       const { rows: [estado] } = await db.query<{ last_value: string; is_called: boolean }>(
         `select last_value, is_called from ${seq.nombre}`,
       );
+      if (!enteroSeguroDeTexto(estado.last_value) || !enteroSeguroDeTexto(seq.max)) {
+        ok = false;
+        console.log(`FALLA secuencia ${espec.nombre}: last_value ${estado.last_value} / max(id) ${seq.max} fuera del rango seguro`);
+        continue;
+      }
       const proximo = siguienteValor(Number(estado.last_value), estado.is_called);
       const bien = proximo > Number(seq.max);
       ok &&= bien;
@@ -221,6 +233,13 @@ async function verificar(config: ConfigStaging, esperado: DatosPorTabla): Promis
     await db.end();
   }
   return ok;
+}
+
+function prepararDatos(config: ConfigStaging, crudo: DatosPorTabla) {
+  const { datos, descartadas } = filtrarHuerfanos(crudo);
+  const fotos = recolectarFotos(datos, config.prod.origen);
+  const final = reescribirFilas(datos, config.prod.origen, config.staging.origen);
+  return { datos, descartadas, fotos, final };
 }
 
 async function main(): Promise<void> {
@@ -237,14 +256,19 @@ async function main(): Promise<void> {
   const { config } = guardas;
 
   const crudo = await leerTablas(cliente(config.prod.origen, config.prod.anonKey));
-  const { datos, descartadas } = filtrarHuerfanos(crudo);
-  const fotos = recolectarFotos(datos, config.prod.origen);
-  const final = reescribirFilas(datos, config.prod.origen, config.staging.origen);
+  // D04: antes de cualquier otra cosa. Con un entero redondeado ni los huérfanos ni el SQL son confiables.
+  const inseguros = enterosInseguros(crudo);
 
   if (flags.has('--verificar')) {
-    const ok = await verificar(config, final);
+    for (const e of inseguros) console.log(`FALLA prod ${describirInseguro(e)}`);
+    const ok = inseguros.length === 0 && (await verificar(config, prepararDatos(config, crudo).final));
     salir(ok ? 0 : 1, ok ? 'Staging coincide con prod.' : 'Staging NO coincide con prod.');
   }
+
+  if (inseguros.length) {
+    salir(1, 'No se escribió nada: hay enteros que no se pueden copiar sin perder precisión.', ...inseguros.map((e) => `  - ${describirInseguro(e)}`));
+  }
+  const { datos, descartadas, fotos, final } = prepararDatos(config, crudo);
 
   imprimirPlan(config, datos, descartadas, fotos);
   if (!flags.has('--si')) {

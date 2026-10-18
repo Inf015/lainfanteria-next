@@ -9,7 +9,10 @@ import {
   armarTruncate,
   citarIdent,
   compararTabla,
+  describirInseguro,
   enParalelo,
+  enteroSeguroDeTexto,
+  enterosInseguros,
   entornoHijo,
   fetchSoloSubida,
   filtrarHuerfanos,
@@ -398,6 +401,61 @@ describe('filtrarHuerfanos', () => {
     expect(datos.logros).toHaveLength(1);
     expect(datos.noticias).toEqual([]);
     expect(descartadas).toEqual({});
+  });
+});
+
+// T-008-D04: un bigint por encima de 2^53 − 1 llega redondeado a JS. Se aborta
+// antes de escribir nada (decisión del PM), no se copia como texto.
+describe('enterosInseguros (D04)', () => {
+  const MAX = Number.MAX_SAFE_INTEGER; // 2^53 − 1
+
+  it('2^53 − 1 pasa', () => {
+    const datos = { miembros: [{ id: MAX, orden: MAX }], logros: [{ id: 1, miembro_id: MAX }] };
+    expect(enterosInseguros(datos)).toEqual([]);
+  });
+
+  it('2^53 + 1 en la pk aborta, nombrando tabla, columna e id', () => {
+    const miembros = JSON.parse('[{"id":9007199254740993,"nombre":"A"}]') as Fila[];
+    const hallados = enterosInseguros({ miembros });
+    expect(hallados).toEqual([{ tabla: 'miembros', columna: 'id', id: '9007199254740992' }]);
+    expect(describirInseguro(hallados[0])).toMatch(/^miembros\.id \(id 9007199254740992\): entero fuera del rango seguro/);
+  });
+
+  it('2^53 + 1 en una FK aborta, con el id de la fila hija', () => {
+    const logros = JSON.parse('[{"id":5,"miembro_id":9007199254740993}]') as Fila[];
+    expect(enterosInseguros({ miembros: [{ id: 1 }], logros })).toEqual([
+      { tabla: 'logros', columna: 'miembro_id', id: '5' },
+    ]);
+  });
+
+  it('también en cualquier otro entero (orden) y en negativos fuera de rango', () => {
+    const autos = JSON.parse('[{"id":1,"orden":-9007199254740993},{"id":2,"orden":1e300}]') as Fila[];
+    expect(enterosInseguros({ autos })).toEqual([
+      { tabla: 'autos', columna: 'orden', id: '1' },
+      { tabla: 'autos', columna: 'orden', id: '2' },
+    ]);
+  });
+
+  it('un negativo seguro, los decimales, el texto y los nulos pasan', () => {
+    const datos = {
+      autos: [{ id: 1, orden: -42, precio: 12345.67, anio: '2024', version: null, activo: true }],
+      productos: [{ id: 1, orden: -MAX, tallas: ['S', 'M'], precio: 0.5 }],
+    };
+    expect(enterosInseguros(datos)).toEqual([]);
+  });
+
+  it('mira adentro de arreglos', () => {
+    expect(enterosInseguros({ miembros: [{ id: 1, logros: [1, 2 ** 53] }] })).toEqual([
+      { tabla: 'miembros', columna: 'logros', id: '1' },
+    ]);
+  });
+
+  it('mismo criterio para los bigint que pg devuelve como texto (secuencias en --verificar)', () => {
+    expect(enteroSeguroDeTexto('9007199254740991')).toBe(true);
+    expect(enteroSeguroDeTexto('-42')).toBe(true);
+    expect(enteroSeguroDeTexto('9007199254740993')).toBe(false);
+    expect(enteroSeguroDeTexto('-9007199254740993')).toBe(false);
+    for (const v of ['', '1.5', 'abc', null, 7]) expect(enteroSeguroDeTexto(v)).toBe(false);
   });
 });
 
