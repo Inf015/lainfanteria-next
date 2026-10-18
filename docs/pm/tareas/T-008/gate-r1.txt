@@ -1,0 +1,66 @@
+# Gate PM — T-008 ronda 1
+fecha : 2026-10-18 14:02:14 -0400
+rama  : oliver132123/entorno-staging
+HEAD  : b8f58c2583f3824f5eb98b133cc7e381641c1008
+base  : origin/main (38141fb)
+
+## Commits
+b8f58c2 docs(pm): pruebas del PM contra staging — T-008 r1
+773e754 docs(pm): entrega del dev de T-008, ronda 1
+434db8a docs(db): documentar los dos entornos y el flujo staging → prod (T-008)
+2f207da feat(db): copiar prod a staging y migrar staging (T-008)
+c57dc40 docs(pm): brief T-008 — entorno de pruebas
+
+## Archivos
+ .env.example                           |  16 +
+ README.md                              |  30 ++
+ docs/pm/contexto.md                    |  25 +-
+ docs/pm/tablero.md                     |   1 +
+ docs/pm/tareas/T-008/brief-dev.md      | 244 ++++++++++++++
+ docs/pm/tareas/T-008/brief-qa.md       | 182 +++++++++++
+ docs/pm/tareas/T-008/entrega-dev.md    |  79 +++++
+ docs/pm/tareas/T-008/pruebas-pm-r1.txt |  23 ++
+ package-lock.json                      | 174 ++++++++++
+ package.json                           |   6 +-
+ scripts/staging/copiar.mts             | 258 +++++++++++++++
+ scripts/staging/entornos.mts           |  25 ++
+ scripts/staging/logica.mts             | 560 +++++++++++++++++++++++++++++++++
+ scripts/staging/migrar.mts             |  36 +++
+ tests/unidad/staging.test.ts           | 459 +++++++++++++++++++++++++++
+ tsconfig.json                          |   1 +
+ 16 files changed, 2116 insertions(+), 3 deletions(-)
+
+## typegen
+$ npx next typegen
+Generating route types...
+✓ Types generated successfully
+→ OK
+
+## tsc
+$ npx tsc --noEmit
+→ OK
+
+## lint
+$ npm run lint
+
+> lainfanteria-next@0.1.0 lint
+> eslint
+
+→ OK
+
+## unidad
+$ npm test
+
+> lainfanteria-next@0.1.0 test
+> vitest run
+
+
+ RUN  v4.1.11 /Users/oliverinfante/Code/lainfanteria-next-entorno-staging
+
+
+ Test Files  12 passed (12)
+      Tests  284 passed (284)
+   Start at  14:02:20
+   Duration  333ms (transform 466ms, setup 0ms, import 626ms, tests 202ms, environment 1ms)
+
+→ OK
