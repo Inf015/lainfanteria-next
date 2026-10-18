@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import {
   TABLAS,
@@ -10,8 +11,10 @@ import {
   compararTabla,
   enParalelo,
   entornoHijo,
+  fetchSoloSubida,
   filtrarHuerfanos,
   leerPaginado,
+  nombreSecuenciaSeguro,
   parsearArgs,
   recolectarFotos,
   reescribirFilas,
@@ -19,6 +22,9 @@ import {
   siguienteValor,
   urlDbStaging,
   urlDeProd,
+  urlPublicaObjeto,
+  urlSubida,
+  verificarPeticionSubida,
   validarEntornos,
   type ConfigStaging,
   type Entorno,
@@ -32,8 +38,8 @@ import {
  * contra staging; acá no hay ningún doble de `pg` ni de supabase-js.
  */
 
-const PROD = 'https://prodref000000000000.supabase.co';
-const STAGING = 'https://stagref000000000000.supabase.co';
+const PROD = 'https://prodrefaaaaaaaaaaaaa.supabase.co';
+const STAGING = 'https://stagrefbbbbbbbbbbbbb.supabase.co';
 const MARCA = '/storage/v1/object/public/fotos';
 
 // Valor ficticio con caracteres que obligan a codificar la URL de conexión.
@@ -45,7 +51,7 @@ const ENV_PROD: Entorno = {
 };
 const ENV_STAGING: Entorno = {
   NEXT_PUBLIC_SUPABASE_URL: STAGING,
-  STAGING_PROJECT_REF: 'stagref000000000000',
+  STAGING_PROJECT_REF: 'stagrefbbbbbbbbbbbbb',
   STAGING_SERVICE_ROLE_KEY: 'service-de-prueba',
   STAGING_DB_PASSWORD: CLAVE_FICTICIA,
   STAGING_DB_HOST: 'aws-0-us-east-1.pooler.supabase.com',
@@ -58,25 +64,27 @@ describe('urlDeProd', () => {
     expect(urlDeProd(`${PROD}${MARCA}/miembros/uuid.jpg?t=17`, PROD)).toEqual({
       objeto: 'miembros/uuid.jpg',
       descarga: `${PROD}${MARCA}/miembros/uuid.jpg`,
-      path: `${MARCA}/miembros/uuid.jpg`,
     });
   });
 
-  it('decodifica el objeto para subirlo con el mismo nombre', () => {
-    expect(urlDeProd(`${PROD}${MARCA}/autos/mi%20foto.jpg`, PROD)?.objeto).toBe('autos/mi foto.jpg');
+  it('acepta las rutas que arma el panel (<carpeta>/<id>/<uuid>.<ext>)', () => {
+    const ruta = 'auto/12/0b6c3f1e-9a4d-4c2b-8f7e-1d2c3b4a5f6e.webp';
+    expect(urlDeProd(`${PROD}${MARCA}/${ruta}`, PROD)?.objeto).toBe(ruta);
+    // un carácter permitido llegado codificado decodifica al mismo objeto
+    expect(urlDeProd(`${PROD}${MARCA}/auto/a%2Eb.jpg`, PROD)?.objeto).toBe('auto/a.b.jpg');
   });
 
   it('acepta el host en mayúsculas: el origen se normaliza igual que en lib/storage.ts', () => {
-    expect(urlDeProd(`https://PRODREF000000000000.supabase.co${MARCA}/a.jpg`, PROD)?.objeto).toBe('a.jpg');
+    expect(urlDeProd(`https://PRODREFAAAAAAAAAAAAA.supabase.co${MARCA}/a.jpg`, PROD)?.objeto).toBe('a.jpg');
   });
 
   it('no toma como de prod otro origen, aunque lleve la marca', () => {
     expect(urlDeProd(`https://externo.example${MARCA}/miembros/victima.jpg`, PROD)).toBeNull();
     expect(urlDeProd(`${STAGING}${MARCA}/a.jpg`, PROD)).toBeNull();
-    expect(urlDeProd(`http://prodref000000000000.supabase.co${MARCA}/a.jpg`, PROD)).toBeNull();
-    expect(urlDeProd(`https://prodref000000000000.supabase.co:8443${MARCA}/a.jpg`, PROD)).toBeNull();
+    expect(urlDeProd(`http://prodrefaaaaaaaaaaaaa.supabase.co${MARCA}/a.jpg`, PROD)).toBeNull();
+    expect(urlDeProd(`https://prodrefaaaaaaaaaaaaa.supabase.co:8443${MARCA}/a.jpg`, PROD)).toBeNull();
     // userinfo: el host real es externo.example
-    expect(urlDeProd(`https://prodref000000000000.supabase.co@externo.example${MARCA}/a.jpg`, PROD)).toBeNull();
+    expect(urlDeProd(`https://prodrefaaaaaaaaaaaaa.supabase.co@externo.example${MARCA}/a.jpg`, PROD)).toBeNull();
   });
 
   it('exige la marca al principio del path y el bucket fotos', () => {
@@ -98,6 +106,84 @@ describe('urlDeProd', () => {
     expect(() => urlDeProd(`${PROD}${MARCA}/a%5Cb.jpg`, PROD)).toThrow(/insegura/);
     expect(() => urlDeProd(`${PROD}${MARCA}/`, PROD)).toThrow(/insegura/);
     expect(() => urlDeProd(`${PROD}${MARCA}/%E0%A4%A`, PROD)).toThrow(/mal codificada/);
+  });
+});
+
+// T-008-D01: el nombre decodificado vuelve a una URL al subir. Todo carácter
+// fuera de [A-Za-z0-9._-] cambiaría el objeto o el bucket de destino.
+describe('urlDeProd — allowlist del objeto (D01)', () => {
+  const casos: Array<[string, string]> = [
+    ['%3F (query en la subida)', 'a%3Fb.jpg'],
+    ['%23 (fragmento en la subida)', 'a%23b.jpg'],
+    ['%25 (porcentaje literal)', 'a%25b.jpg'],
+    ['doble codificación de ..', '%252e%252e/otro/victima.jpg'],
+    ['doble codificación de /', 'a%252Fb.jpg'],
+    ['espacio', 'mi%20foto.jpg'],
+    ['barra codificada hacia arriba', '..%2Fotro%2Fvictima.jpg'],
+    ['carácter no ASCII', 'fot%C3%B3.jpg'],
+    ['dos puntos', 'a%3Ab.jpg'],
+  ];
+  it.each(casos)('frena la copia con %s', (_, ruta) => {
+    expect(() => urlDeProd(`${PROD}${MARCA}/${ruta}`, PROD)).toThrow(/insegura/);
+  });
+});
+
+describe('urlSubida y verificarPeticionSubida (D01)', () => {
+  it('la subida apunta a /storage/v1/object/fotos/<mismo objeto> en staging', () => {
+    expect(urlSubida(STAGING, 'auto/12/x.jpg')).toBe(`${STAGING}/storage/v1/object/fotos/auto/12/x.jpg`);
+    expect(urlPublicaObjeto(STAGING, 'auto/12/x.jpg')).toBe(`${STAGING}${MARCA}/auto/12/x.jpg`);
+  });
+
+  it('se niega a armar URLs de objetos fuera de la allowlist', () => {
+    for (const o of ['a?b.jpg', 'a#b.jpg', '%2e%2e/otro/v.jpg', '../otro/v.jpg', 'a//b', '']) {
+      expect(() => urlSubida(STAGING, o)).toThrow(/no permitido/);
+    }
+  });
+
+  it('bloquea la petición si la URL final no es exactamente la esperada', () => {
+    const base = `${STAGING}/storage/v1/object/fotos/`;
+    // lo que armaría el SDK concatenando un nombre crudo
+    expect(() => verificarPeticionSubida(`${base}a?b.jpg`, 'POST', STAGING, 'a.jpg')).toThrow(/bloqueada/);
+    expect(() => verificarPeticionSubida(`${base}%2e%2e/otro/victima.jpg`, 'POST', STAGING, 'victima.jpg')).toThrow(/bloqueada/);
+    expect(() => verificarPeticionSubida(`${base}a.jpg`, 'PUT', STAGING, 'a.jpg')).toThrow(/bloqueada/);
+    expect(() => verificarPeticionSubida(`${PROD}/storage/v1/object/fotos/a.jpg`, 'POST', STAGING, 'a.jpg')).toThrow(/bloqueada/);
+    expect(() => verificarPeticionSubida(`${base}b.jpg`, 'POST', STAGING, 'a.jpg')).toThrow(/bloqueada/);
+    expect(() => verificarPeticionSubida(`${base}a.jpg`, 'POST', STAGING, 'a.jpg')).not.toThrow();
+  });
+
+  // HTTP falso (externo): se prueba la URL que arma el SDK real de Storage,
+  // no una copia de su lógica.
+  function fetchQueAnota(pedidos: string[]): typeof fetch {
+    return async (input, init) => {
+      pedidos.push(`${init?.method ?? 'GET'} ${input instanceof Request ? input.url : String(input)}`);
+      return new Response(JSON.stringify({ Id: 'x', Key: 'fotos/x' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+  }
+
+  it('deja pasar la subida legítima que arma supabase-js', async () => {
+    const pedidos: string[] = [];
+    const objeto = 'auto/12/0b6c3f1e.webp';
+    const db = createClient(STAGING, 'service-de-prueba', {
+      auth: { persistSession: false },
+      global: { fetch: fetchSoloSubida(STAGING, objeto, fetchQueAnota(pedidos)) },
+    });
+    const { error } = await db.storage.from('fotos').upload(objeto, new ArrayBuffer(1), { upsert: true, contentType: 'image/webp' });
+    expect(error).toBeNull();
+    expect(pedidos).toEqual([`POST ${STAGING}/storage/v1/object/fotos/${objeto}`]);
+  });
+
+  it('bloquea antes de salir la subida que el SDK desviaría', async () => {
+    const pedidos: string[] = [];
+    const db = createClient(STAGING, 'service-de-prueba', {
+      auth: { persistSession: false },
+      global: { fetch: fetchSoloSubida(STAGING, 'a.jpg', fetchQueAnota(pedidos)) },
+    });
+    const { error } = await db.storage.from('fotos').upload('a?b.jpg', new ArrayBuffer(1), { upsert: true });
+    expect(error).not.toBeNull();
+    expect(pedidos).toEqual([]);
   });
 });
 
@@ -162,12 +248,12 @@ describe('validarEntornos', () => {
     const r = validarEntornos(ENV_PROD, ENV_STAGING, 'copiar');
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.config.prod).toEqual({ origen: PROD, ref: 'prodref000000000000', anonKey: 'anon-de-prueba' });
+    expect(r.config.prod).toEqual({ origen: PROD, ref: 'prodrefaaaaaaaaaaaaa', anonKey: 'anon-de-prueba' });
     expect(r.config.staging.origen).toBe(STAGING);
     expect(r.config.staging.db).toEqual({
       host: 'aws-0-us-east-1.pooler.supabase.com',
       port: 5432,
-      user: 'postgres.stagref000000000000',
+      user: 'postgres.stagrefbbbbbbbbbbbbb',
       password: CLAVE_FICTICIA,
       database: 'postgres',
     });
@@ -177,10 +263,10 @@ describe('validarEntornos', () => {
   const casos: Array<[string, Entorno, Entorno, RegExp]> = [
     ['mismo origen', ENV_PROD, { ...ENV_STAGING, NEXT_PUBLIC_SUPABASE_URL: PROD }, /mismo que el de prod/],
     ['mismo origen con otra grafía', ENV_PROD, { ...ENV_STAGING, NEXT_PUBLIC_SUPABASE_URL: `${PROD.toUpperCase()}/` }, /mismo que el de prod/],
-    ['ref distinto del host', ENV_PROD, { ...ENV_STAGING, STAGING_PROJECT_REF: 'otroref' }, /no coincide con el host/],
-    ['host de staging que no es <ref>.supabase.co', ENV_PROD, { ...ENV_STAGING, NEXT_PUBLIC_SUPABASE_URL: 'https://stagref000000000000.evil.co' }, /no coincide con el host/],
-    ['ref de staging = ref de prod', ENV_PROD, { ...ENV_STAGING, STAGING_PROJECT_REF: 'prodref000000000000' }, /es el ref de prod/],
-    ['host SQL de prod', ENV_PROD, { ...ENV_STAGING, STAGING_DB_HOST: 'db.prodref000000000000.supabase.co' }, /menciona el ref de prod/],
+    ['ref distinto del host', ENV_PROD, { ...ENV_STAGING, STAGING_PROJECT_REF: 'otroref' }, /no coincide con la URL de staging/],
+    ['host de staging que no es <ref>.supabase.co', ENV_PROD, { ...ENV_STAGING, NEXT_PUBLIC_SUPABASE_URL: 'https://stagrefbbbbbbbbbbbbb.evil.co' }, /no coincide con la URL de staging/],
+    ['ref de staging = ref de prod', ENV_PROD, { ...ENV_STAGING, STAGING_PROJECT_REF: 'prodrefaaaaaaaaaaaaa' }, /es el ref de prod/],
+    ['host SQL de prod', ENV_PROD, { ...ENV_STAGING, STAGING_DB_HOST: 'db.prodrefaaaaaaaaaaaaa.supabase.co' }, /menciona el ref de prod/],
     ['URL de staging inválida', ENV_PROD, { ...ENV_STAGING, NEXT_PUBLIC_SUPABASE_URL: 'no-es-url' }, /no es una URL válida/],
     ['URL de prod inválida', { ...ENV_PROD, NEXT_PUBLIC_SUPABASE_URL: 'ftp://x' }, ENV_STAGING, /no es una URL válida/],
   ];
@@ -188,6 +274,56 @@ describe('validarEntornos', () => {
     const r = validarEntornos(prod, staging, 'copiar');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.errores.join('\n')).toMatch(mensaje);
+  });
+
+  // T-008-D03: allowlists de lo que termina en la conexión SQL o en URLs.
+  const hostsInvalidos = [
+    'aws-0-us-east-1.pooler.supabase.com/otra',
+    'aws-0-us-east-1.pooler.supabase.com?user=postgres.prodrefaaaaaaaaaaaaa',
+    'aws-0-us-east-1.pooler.supabase.com:5432/postgres?user=postgres.%70rodrefaaaaaaaaaaaaa&x=',
+    'aws-0-us-east-1.pooler.supabase.com#x',
+    'postgres.prodrefaaaaaaaaaaaaa@aws-0-us-east-1.pooler.supabase.com',
+    'aws-0-us-east-1.pooler.supabase.com:6543',
+    'aws-0-us-east-1.pooler.supabase.co%6d',
+    'aws-0-us-east-1.pooler.supabase.com.evil.example',
+    'pooler.evil.example',
+    'localhost',
+    'db.otrorefcccccccccccccc.supabase.co',
+    'AWS-0-US-EAST-1.POOLER.SUPABASE.COM',
+  ];
+  it.each(hostsInvalidos)('rechaza STAGING_DB_HOST %s', (host) => {
+    const r = validarEntornos(ENV_PROD, { ...ENV_STAGING, STAGING_DB_HOST: host }, 'copiar');
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errores.join('\n')).toMatch(/STAGING_DB_HOST no es un host aceptado/);
+  });
+
+  it('acepta el pooler de cualquier región y la conexión directa del propio proyecto', () => {
+    for (const host of ['aws-1-sa-east-1.pooler.supabase.com', 'db.stagrefbbbbbbbbbbbbb.supabase.co']) {
+      expect(validarEntornos(ENV_PROD, { ...ENV_STAGING, STAGING_DB_HOST: host }, 'copiar').ok).toBe(true);
+    }
+  });
+
+  it.each(['stagref', 'stagrefbbbbbbbbbbbbb1', 'Stagrefbbbbbbbbbbbbb', 'stagref-bbbbbbbbbbbb', 'stagrefbbbbbbbbbbbb2'])(
+    'rechaza STAGING_PROJECT_REF inválido: %s',
+    (ref) => {
+      const r = validarEntornos(ENV_PROD, { ...ENV_STAGING, STAGING_PROJECT_REF: ref }, 'copiar');
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.errores.join('\n')).toMatch(/no es un ref de Supabase válido/);
+    },
+  );
+
+  it('exige https://<ref>.supabase.co en las dos URLs (sin http ni puerto)', () => {
+    const malas = [
+      'http://stagrefbbbbbbbbbbbbb.supabase.co',
+      'https://stagrefbbbbbbbbbbbbb.supabase.co:8443',
+      'https://stagrefbbbbbbbbbbbbb.supabase.co.evil.example',
+    ];
+    for (const url of malas) {
+      expect(validarEntornos(ENV_PROD, { ...ENV_STAGING, NEXT_PUBLIC_SUPABASE_URL: url }, 'copiar').ok).toBe(false);
+    }
+    const r = validarEntornos({ ...ENV_PROD, NEXT_PUBLIC_SUPABASE_URL: 'https://sitio-propio.example' }, ENV_STAGING, 'copiar');
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errores.join('\n')).toMatch(/tiene que ser https:\/\/<ref>\.supabase\.co/);
   });
 
   it('rechaza cada variable faltante o en blanco de copiar, nombrando el archivo', () => {
@@ -216,7 +352,7 @@ describe('validarEntornos', () => {
     const stagingSinService = { ...ENV_STAGING, STAGING_SERVICE_ROLE_KEY: undefined };
     expect(validarEntornos(prodSoloUrl, stagingSinService, 'migrar').ok).toBe(true);
     expect(validarEntornos({}, stagingSinService, 'migrar').ok).toBe(false);
-    expect(validarEntornos(prodSoloUrl, { ...stagingSinService, STAGING_PROJECT_REF: 'prodref000000000000' }, 'migrar').ok).toBe(false);
+    expect(validarEntornos(prodSoloUrl, { ...stagingSinService, STAGING_PROJECT_REF: 'prodrefaaaaaaaaaaaaa' }, 'migrar').ok).toBe(false);
     expect(validarEntornos(prodSoloUrl, { ...stagingSinService, STAGING_DB_PASSWORD: '' }, 'migrar').ok).toBe(false);
   });
 });
@@ -398,7 +534,7 @@ describe('armarComandoMigrar', () => {
     expect(comando).toBe('npx');
     expect(args).toEqual([
       'supabase', 'db', 'push', '--db-url',
-      'postgresql://postgres.stagref000000000000:clave%20de%20prueba%2F%40%3A@aws-0-us-east-1.pooler.supabase.com:5432/postgres',
+      'postgresql://postgres.stagrefbbbbbbbbbbbbb:clave%20de%20prueba%2F%40%3A@aws-0-us-east-1.pooler.supabase.com:5432/postgres',
     ]);
     expect(args.join(' ')).not.toMatch(/--linked|prodref/);
   });
@@ -407,13 +543,47 @@ describe('armarComandoMigrar', () => {
     const { args, mostrar } = armarComandoMigrar(config, new Set(['--dry-run', '--linked']));
     expect(args.at(-1)).toBe('--dry-run');
     expect(args).not.toContain('--linked');
-    expect(mostrar).toContain('postgres.stagref000000000000:***@');
+    expect(mostrar).toContain('postgres.stagrefbbbbbbbbbbbbb:***@');
     expect(mostrar).not.toMatch(/clave/);
     expect(urlDbStaging(config.staging.db, true)).not.toMatch(/clave/);
   });
 
-  it('el proceso hijo no hereda variables SUPABASE_*', () => {
-    expect(entornoHijo({ PATH: '/bin', SUPABASE_ACCESS_TOKEN: 't', supabase_db_password: 'p' })).toEqual({ PATH: '/bin' });
+  it('el proceso hijo no hereda variables SUPABASE_* ni PG*', () => {
+    expect(
+      entornoHijo({
+        PATH: '/bin',
+        SUPABASE_ACCESS_TOKEN: 't',
+        supabase_db_password: 'p',
+        PGUSER: 'postgres.prodrefaaaaaaaaaaaaa',
+        PGHOST: 'x',
+        PGSERVICE: 's',
+      }),
+    ).toEqual({ PATH: '/bin' });
+  });
+
+  it('el usuario efectivo de la URL final es postgres.<ref de staging>, sin parámetros (D03)', () => {
+    const u = new URL(armarComandoMigrar(config, new Set()).args[4]);
+    expect(decodeURIComponent(u.username)).toBe('postgres.stagrefbbbbbbbbbbbbb');
+    expect(u.hostname).toBe('aws-0-us-east-1.pooler.supabase.com');
+    expect(decodeURIComponent(u.password)).toBe(CLAVE_FICTICIA);
+    expect(u.search).toBe('');
+    expect(u.hash).toBe('');
+  });
+
+  it('urlDbStaging se niega a armar una URL que el parser leería distinto, aunque se saltee la guarda (D03)', () => {
+    const malos = [
+      'aws-0-us-east-1.pooler.supabase.com:5432/postgres?user=postgres.prodrefaaaaaaaaaaaaa&x=',
+      'aws-0-us-east-1.pooler.supabase.com/otra',
+      'aws-0-us-east-1.pooler.supabase.com#x',
+      'postgres.prodrefaaaaaaaaaaaaa@evil.example',
+    ];
+    for (const host of malos) {
+      expect(() => urlDbStaging({ ...config.staging.db, host })).toThrow(/no coincide/);
+    }
+    expect(() => urlDbStaging({ ...config.staging.db, user: 'postgres.x?user=y' })).not.toThrow();
+    expect(decodeURIComponent(new URL(urlDbStaging({ ...config.staging.db, user: 'postgres.x?user=y' })).username)).toBe(
+      'postgres.x?user=y',
+    );
   });
 });
 
@@ -423,6 +593,13 @@ describe('compararTabla y siguienteValor (modo --verificar)', () => {
     const reales = [{ id: 1, a: [1, 2], nueva: true }, { id: 2, a: 'cambio' }, { id: 4, a: 'x' }];
     expect(compararTabla('id', esperadas, reales)).toEqual({ faltan: ['3'], sobran: ['4'], distintas: ['2'] });
     expect(compararTabla('id', esperadas.slice(0, 1), reales.slice(0, 1))).toEqual({ faltan: [], sobran: [], distintas: [] });
+  });
+
+  it('solo interpola nombres de secuencia public.<identificador simple>', () => {
+    expect(nombreSecuenciaSeguro('public.pilotos_id_seq')).toBe(true);
+    for (const n of ['public.x; drop table admins', '"public"."x"', 'otro.x_seq', null, 7]) {
+      expect(nombreSecuenciaSeguro(n)).toBe(false);
+    }
   });
 
   it('calcula el próximo valor de la secuencia', () => {

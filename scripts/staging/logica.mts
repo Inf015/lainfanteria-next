@@ -110,6 +110,18 @@ export type ResultadoGuardas =
   | { ok: true; config: ConfigStaging }
   | { ok: false; errores: string[] };
 
+/**
+ * Allowlists de todo valor de afuera que termina en una URL o en la conexión
+ * SQL (T-008-D03). Se valida el valor, no se intenta "limpiarlo".
+ */
+export const REF_VALIDO = /^[a-z]{20}$/;
+const HOST_POOLER = /^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$/;
+
+/** `STAGING_DB_HOST` aceptable: el pooler de Supabase o la conexión directa del propio proyecto. */
+export function hostDbValido(host: string, ref: string): boolean {
+  return HOST_POOLER.test(host) || host === `db.${ref}.supabase.co`;
+}
+
 /** Origen normalizado (`new URL().origin`: host en minúsculas, sin puerto por defecto) o `null`. */
 export function origenDe(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -122,12 +134,15 @@ export function origenDe(url: string | null | undefined): string | null {
   }
 }
 
-/** Ref del proyecto a partir de `https://<ref>.supabase.co`, o `null` si el host no tiene esa forma. */
+/**
+ * Ref del proyecto si el origen es exactamente `https://<ref>.supabase.co` con
+ * un ref válido (sin puerto, sin http); si no, `null`.
+ */
 export function refDeOrigen(origen: string): string | null {
-  const host = new URL(origen).hostname;
-  const partes = host.split('.');
-  if (partes.length !== 3 || partes[1] !== 'supabase' || partes[2] !== 'co') return null;
-  return partes[0] || null;
+  const u = new URL(origen);
+  const m = /^([a-z]{20})\.supabase\.co$/.exec(u.hostname);
+  if (u.protocol !== 'https:' || u.port !== '' || !m) return null;
+  return m[1];
 }
 
 /**
@@ -159,16 +174,28 @@ export function validarEntornos(prod: Entorno, staging: Entorno, modo: Modo): Re
   const refProd = refDeOrigen(origenProd);
   const dbHost = staging.STAGING_DB_HOST!.trim();
 
+  // Formas válidas: sin ellas las guardas 3 y 4 no se pueden evaluar.
+  if (!refProd) {
+    errores.push(`NEXT_PUBLIC_SUPABASE_URL de .env.local tiene que ser https://<ref>.supabase.co (es ${origenProd}).`);
+  }
+  if (!REF_VALIDO.test(refStaging)) {
+    errores.push('STAGING_PROJECT_REF no es un ref de Supabase válido (20 letras minúsculas).');
+  }
+  if (!hostDbValido(dbHost, refStaging)) {
+    errores.push(
+      'STAGING_DB_HOST no es un host aceptado: aws-N-<región>.pooler.supabase.com o db.<STAGING_PROJECT_REF>.supabase.co, sin puerto, ruta ni parámetros.',
+    );
+  }
+
   // 2. Mismo origen
   if (origenStaging === origenProd) {
     errores.push(`El origen de staging es el mismo que el de prod (${origenProd}).`);
   }
 
   // 3. El ref no coincide con el host de la URL de staging
-  const refHostStaging = refDeOrigen(origenStaging);
-  if (refHostStaging !== refStaging) {
+  if (refDeOrigen(origenStaging) !== refStaging) {
     errores.push(
-      `STAGING_PROJECT_REF (${refStaging}) no coincide con el host de la URL de staging (${new URL(origenStaging).hostname}).`,
+      `STAGING_PROJECT_REF no coincide con la URL de staging (${origenStaging}); tiene que ser https://<STAGING_PROJECT_REF>.supabase.co.`,
     );
   }
 
@@ -176,8 +203,8 @@ export function validarEntornos(prod: Entorno, staging: Entorno, modo: Modo): Re
   if (refProd && refStaging === refProd) {
     errores.push(`STAGING_PROJECT_REF es el ref de prod (${refProd}).`);
   }
-  if (refProd && dbHost.toLowerCase().includes(refProd.toLowerCase())) {
-    errores.push(`STAGING_DB_HOST (${dbHost}) menciona el ref de prod: tiene que ser el pooler de staging.`);
+  if (refProd && dbHost.toLowerCase().includes(refProd)) {
+    errores.push('STAGING_DB_HOST menciona el ref de prod: tiene que ser el pooler de staging.');
   }
 
   if (errores.length) return { ok: false, errores };
@@ -208,12 +235,77 @@ export function validarEntornos(prod: Entorno, staging: Entorno, modo: Modo): Re
 // ---------------------------------------------------------------------------
 
 export interface UrlDeProd {
-  /** Nombre del objeto dentro del bucket, decodificado (lo que espera Storage al subir). */
+  /** Nombre del objeto dentro del bucket, decodificado y validado contra `SEGMENTO_OBJETO`. */
   objeto: string;
-  /** URL pública de descarga en prod, sin query ni fragmento. */
+  /** URL pública de descarga, armada desde `objeto` (sin query ni fragmento). */
   descarga: string;
-  /** Path tal cual viene (codificado), para reescribir sin alterar nada más. */
-  path: string;
+}
+
+/**
+ * Segmento aceptable del nombre de un objeto (T-008-D01). El panel sube
+ * `<carpeta>/<id>/<uuid>.<ext>`, que entra holgado. Cualquier otro carácter
+ * (`?`, `#`, `%`, espacio, `\`…) cambiaría de significado al volver a una URL,
+ * así que frena la copia.
+ */
+const SEGMENTO_OBJETO = /^[A-Za-z0-9._-]+$/;
+
+export function objetoValido(objeto: string): boolean {
+  const segmentos = objeto.split('/');
+  return segmentos.every((s) => SEGMENTO_OBJETO.test(s) && s !== '.' && s !== '..');
+}
+
+/**
+ * Arma `<origen><prefijo><objeto>` con la API `URL` y comprueba que el
+ * resultado sea exactamente eso: mismo origen, mismo path, sin query ni
+ * fragmento. Si el parser reinterpretara algo, tira error.
+ */
+function armarUrlObjeto(origen: string, prefijo: string, objeto: string): string {
+  if (!objetoValido(objeto)) throw new Error(`Nombre de objeto no permitido: ${JSON.stringify(objeto)}`);
+  const u = new URL(`${prefijo}${objeto}`, origen);
+  if (u.origin !== origen || u.pathname !== `${prefijo}${objeto}` || u.search || u.hash) {
+    throw new Error(`La URL armada para ${JSON.stringify(objeto)} no es la esperada: ${u.href}`);
+  }
+  return u.href;
+}
+
+/** URL pública de lectura de un objeto del bucket `fotos`. */
+export function urlPublicaObjeto(origen: string, objeto: string): string {
+  return armarUrlObjeto(origen, MARCA_PUBLICA, objeto);
+}
+
+/** Endpoint de subida de Storage para el objeto: `/storage/v1/object/fotos/<objeto>`. */
+export const PREFIJO_SUBIDA = `/storage/v1/object/${BUCKET_FOTOS}/`;
+export function urlSubida(origen: string, objeto: string): string {
+  return armarUrlObjeto(origen, PREFIJO_SUBIDA, objeto);
+}
+
+/**
+ * Tira error salvo que la petición sea exactamente `POST <urlSubida>`. Es lo
+ * que se le pone al cliente de Storage como `fetch`: lo que valida es la URL
+ * **final** que armó el SDK, no la que creemos que va a armar.
+ */
+export function verificarPeticionSubida(url: string, metodo: string, origen: string, objeto: string): void {
+  const esperada = urlSubida(origen, objeto);
+  let real: URL;
+  try {
+    real = new URL(url);
+  } catch {
+    throw new Error(`Subida bloqueada: URL inválida ${JSON.stringify(url)}`);
+  }
+  if (metodo.toUpperCase() !== 'POST' || real.href !== esperada) {
+    throw new Error(`Subida bloqueada: ${metodo} ${real.href} no es POST ${esperada}`);
+  }
+}
+
+/** `fetch` que solo deja pasar la subida de ese objeto (ver `verificarPeticionSubida`). */
+export function fetchSoloSubida(origen: string, objeto: string, fetchReal: typeof fetch): typeof fetch {
+  return (input, init) => {
+    const esRequest = typeof Request !== 'undefined' && input instanceof Request;
+    const url = esRequest ? input.url : String(input);
+    const metodo = init?.method ?? (esRequest ? input.method : 'GET');
+    verificarPeticionSubida(url, metodo, origen, objeto);
+    return fetchReal(input, init);
+  };
 }
 
 /**
@@ -224,8 +316,8 @@ export interface UrlDeProd {
  * dentro del texto no alcanza: una URL ajena que la lleve en otro origen no es
  * nuestra y no se toca.
  *
- * Tira error si la URL es de prod pero su ruta no es segura (`..`, segmentos
- * vacíos, barra invertida): mejor abortar que subir a otra ruta del bucket.
+ * Tira error si la URL es de prod pero el objeto, ya decodificado, no pasa la
+ * allowlist: mejor abortar que subir a otro objeto u otro bucket.
  */
 export function urlDeProd(url: unknown, origenProd: string): UrlDeProd | null {
   if (typeof url !== 'string' || !url) return null;
@@ -245,28 +337,23 @@ export function urlDeProd(url: unknown, origenProd: string): UrlDeProd | null {
   } catch {
     throw new Error(`Ruta de foto mal codificada: ${url}`);
   }
-  const segmentos = objeto.split('/');
-  if (
-    !objeto ||
-    objeto.includes('\\') ||
-    [...objeto].some((c) => c.charCodeAt(0) < 0x20) ||
-    segmentos.some((s) => s === '' || s === '.' || s === '..')
-  ) {
+  if (!objetoValido(objeto)) {
     throw new Error(`Ruta de foto insegura, no se copia: ${url}`);
   }
-  return { objeto, descarga: `${origenProd}${parsed.pathname}`, path: parsed.pathname };
+  return { objeto, descarga: urlPublicaObjeto(origenProd, objeto) };
 }
 
 /**
  * Cambia el origen de prod por el de staging en una URL del bucket de prod.
- * Path, query (`?t=` del cache-buster) y fragmento quedan iguales. Cualquier
- * otro valor —Cloudinary, YouTube, cargadas a mano, `null`— vuelve idéntico.
+ * El path se rearma desde el objeto validado; query (`?t=` del cache-buster) y
+ * fragmento quedan iguales. Cualquier otro valor —Cloudinary, YouTube,
+ * cargadas a mano, `null`— vuelve idéntico.
  */
 export function reescribirUrl<T>(url: T, origenProd: string, origenStaging: string): T | string {
   const deProd = urlDeProd(url, origenProd);
   if (!deProd) return url;
   const parsed = new URL(url as string);
-  return `${origenStaging}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  return `${urlPublicaObjeto(origenStaging, deProd.objeto)}${parsed.search}${parsed.hash}`;
 }
 
 /** Fotos de prod referenciadas por las filas, sin repetir, en orden de aparición. */
@@ -454,9 +541,31 @@ export function armarSqlCopia(datos: DatosPorTabla): Sentencia[] {
 // Migrar
 // ---------------------------------------------------------------------------
 
+/**
+ * Cadena de conexión para el CLI, armada con la API `URL` (nada de concatenar)
+ * y comprobada **después** de armarla: host exacto, usuario efectivo
+ * `postgres.<ref>`, puerto, base, contraseña que vuelve igual, y sin query ni
+ * fragmento que el CLI pudiera leer como parámetros (`?user=…`).
+ */
 export function urlDbStaging(db: ConfigStaging['staging']['db'], redactada = false): string {
+  const u = new URL('postgresql://destino');
+  u.hostname = db.host;
+  u.port = String(db.port);
+  u.pathname = `/${db.database}`;
+  u.username = encodeURIComponent(db.user);
   const clave = redactada ? '***' : encodeURIComponent(db.password);
-  return `postgresql://${encodeURIComponent(db.user)}:${clave}@${db.host}:${db.port}/${db.database}`;
+  u.password = clave;
+
+  const ok =
+    u.hostname === db.host &&
+    u.port === String(db.port) &&
+    u.pathname === `/${db.database}` &&
+    decodeURIComponent(u.username) === db.user &&
+    u.password === clave &&
+    u.search === '' &&
+    u.hash === '';
+  if (!ok) throw new Error('La cadena de conexión armada no coincide con la configuración validada.');
+  return u.href;
 }
 
 export const ARGS_MIGRAR = ['--dry-run'] as const;
@@ -480,11 +589,14 @@ export function armarComandoMigrar(
 }
 
 /**
- * Entorno del proceso hijo sin variables `SUPABASE_*` heredadas de la shell
- * (token, ref o contraseña de otro proyecto): la única fuente es `--db-url`.
+ * Entorno del proceso hijo sin variables `SUPABASE_*` ni `PG*` heredadas de la
+ * shell (token, ref, host, usuario o contraseña de otro proyecto): la única
+ * fuente de la conexión es `--db-url`.
  */
 export function entornoHijo<T extends Entorno>(env: T): T {
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !k.toUpperCase().startsWith('SUPABASE_'))) as T;
+  return Object.fromEntries(
+    Object.entries(env).filter(([k]) => !/^(SUPABASE_|PG)/i.test(k)),
+  ) as T;
 }
 
 // ---------------------------------------------------------------------------
@@ -526,6 +638,14 @@ export function compararTabla(
   }
   const sobran = [...porPk.keys()].filter((k) => !esperadasPk.has(k));
   return { faltan, sobran, distintas };
+}
+
+/**
+ * El nombre que devuelve `pg_get_serial_sequence` solo se interpola en el SQL
+ * de `--verificar` si es un `public.<identificador simple>`.
+ */
+export function nombreSecuenciaSeguro(nombre: unknown): nombre is string {
+  return typeof nombre === 'string' && /^public\.[a-z_][a-z0-9_]*$/.test(nombre);
 }
 
 /** Próximo valor que va a dar una secuencia según `last_value` / `is_called`. */

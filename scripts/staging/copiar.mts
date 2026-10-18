@@ -19,10 +19,13 @@ import {
   BUCKET_FOTOS,
   TABLAS,
   armarSqlCopia,
+  citarIdent,
   compararTabla,
   enParalelo,
+  fetchSoloSubida,
   filtrarHuerfanos,
   leerPaginado,
+  nombreSecuenciaSeguro,
   parsearArgs,
   recolectarFotos,
   reescribirFilas,
@@ -51,9 +54,10 @@ function salir(codigo: number, ...lineas: string[]): never {
   throw new Salida(codigo, lineas);
 }
 
-function cliente(url: string, clave: string): SupabaseClient {
+function cliente(url: string, clave: string, fetchPropio?: typeof fetch): SupabaseClient {
   return createClient(url, clave, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    ...(fetchPropio ? { global: { fetch: fetchPropio } } : {}),
   });
 }
 
@@ -78,12 +82,22 @@ async function leerTablas(db: SupabaseClient): Promise<DatosPorTabla> {
   return datos;
 }
 
-/** Baja de prod sin clave y sube a staging en la misma ruta, con upsert. */
-async function copiarFoto(staging: SupabaseClient, foto: UrlDeProd): Promise<void> {
+/**
+ * Baja de prod sin clave y sube a staging en la misma ruta, con upsert. El
+ * cliente de Storage es uno por foto y su `fetch` solo deja pasar
+ * `POST <staging>/storage/v1/object/fotos/<objeto>`: si el SDK armara otra
+ * URL, la subida se bloquea antes de salir.
+ */
+async function copiarFoto(config: ConfigStaging, foto: UrlDeProd): Promise<void> {
   const res = await fetch(foto.descarga);
   if (!res.ok) throw new Error(`No se pudo bajar ${foto.descarga}: HTTP ${res.status}`);
   const contentType = res.headers.get('content-type') ?? 'application/octet-stream';
   const cuerpo = await res.arrayBuffer();
+  const staging = cliente(
+    config.staging.origen,
+    config.staging.serviceKey,
+    fetchSoloSubida(config.staging.origen, foto.objeto, fetch),
+  );
   const { error } = await staging.storage
     .from(BUCKET_FOTOS)
     .upload(foto.objeto, cuerpo, { upsert: true, contentType });
@@ -152,12 +166,18 @@ async function verificar(config: ConfigStaging, esperado: DatosPorTabla): Promis
   for (const espec of TABLAS) {
     for (const fila of reales[espec.nombre]) {
       for (const col of espec.fotos) {
-        if (urlDeProd(fila[col], config.prod.origen)) {
+        const donde = `${espec.nombre}.${col} id ${String(fila[espec.pk])}`;
+        try {
+          if (urlDeProd(fila[col], config.prod.origen)) {
+            ok = false;
+            console.log(`FALLA ${donde} sigue apuntando a prod`);
+          }
+          const propia = urlDeProd(fila[col], config.staging.origen);
+          if (propia) enStaging.push(propia);
+        } catch (e) {
           ok = false;
-          console.log(`FALLA ${espec.nombre}.${col} id ${String(fila[espec.pk])} sigue apuntando a prod`);
+          console.log(`FALLA ${donde}: ${(e as Error).message}`);
         }
-        const propia = urlDeProd(fila[col], config.staging.origen);
-        if (propia) enStaging.push(propia);
       }
     }
   }
@@ -178,11 +198,16 @@ async function verificar(config: ConfigStaging, esperado: DatosPorTabla): Promis
   try {
     await db.query('begin transaction read only');
     for (const espec of TABLAS.filter((t) => t.identidad)) {
-      const tabla = `public.${espec.nombre}`;
+      const tabla = `${citarIdent('public')}.${citarIdent(espec.nombre)}`;
       const { rows: [seq] } = await db.query<{ nombre: string; max: string }>(
-        `select pg_get_serial_sequence($1, $2) as nombre, (select coalesce(max(id), 0) from ${tabla}) as max`,
+        `select pg_get_serial_sequence($1, $2) as nombre, (select coalesce(max(${citarIdent(espec.pk)}), 0) from ${tabla}) as max`,
         [tabla, espec.pk],
       );
+      if (!nombreSecuenciaSeguro(seq.nombre)) {
+        ok = false;
+        console.log(`FALLA secuencia ${espec.nombre}: nombre inesperado ${JSON.stringify(seq.nombre)}`);
+        continue;
+      }
       const { rows: [estado] } = await db.query<{ last_value: string; is_called: boolean }>(
         `select last_value, is_called from ${seq.nombre}`,
       );
@@ -227,11 +252,10 @@ async function main(): Promise<void> {
   }
 
   // Fotos primero: si una falla, la base de staging queda como estaba.
-  const bucket = cliente(config.staging.origen, config.staging.serviceKey);
   let hechas = 0;
   try {
     await enParalelo(fotos, CONCURRENCIA_FOTOS, async (foto) => {
-      await copiarFoto(bucket, foto);
+      await copiarFoto(config, foto);
       hechas++;
     });
   } catch (e) {
