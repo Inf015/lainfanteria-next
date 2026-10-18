@@ -1,44 +1,83 @@
-# Entrega T-008 — ronda 1
+# Entrega T-008 — ronda 2
 
 **Estado:** LISTA PARA QA
 
-## Qué hice
-- Lógica pura (sin red, sin archivos, sin `process.env`): tablas y FKs, guardas, reescritura de URLs, huérfanos, paginación, SQL, comando de migrar y comparación de `--verificar` — `scripts/staging/logica.mts:29` (`TABLAS`), `:139` (`validarEntornos`), `:230` (`urlDeProd`), `:265` (`reescribirUrl`), `:311` (`filtrarHuerfanos`), `:348` (`leerPaginado`), `:391` (`armarInsert`), `:424` (`armarTruncate`), `:432` (`armarSetval`), `:442` (`armarSqlCopia`), `:469` (`armarComandoMigrar`), `:508` (`compararTabla`)
-- Carga de `.env.local` y `.env.staging.local` por separado con `dotenv.parse`; no escribe en `process.env` — `scripts/staging/entornos.mts`
-- Runner `npm run staging:copiar` — `scripts/staging/copiar.mts`: args validados antes de leer cualquier archivo (`:202`), guardas (`:207-211`), lectura de prod por REST GET con anon key paginada (`:65`), huérfanos + fotos + reescritura (`:214-217`), `--verificar` (`:134`), plan y salida 1 sin `--si` (`:224-227`), fotos antes de la base (`:229-240`, la conexión SQL recién en `:243`), una transacción en una conexión con rollback (`:93`)
-- Runner `npm run staging:migrar` — `scripts/staging/migrar.mts`: guardas 1–4 y `spawnSync('npx', ['supabase','db','push','--db-url', <staging>])` sin shell
-- `pg` y `@types/pg` como devDependencies; scripts npm — `package.json`
-- `allowImportingTsExtensions: true` para que tsc acepte `import './logica.mts'` (Node lo exige) — `tsconfig.json:9`
-- 48 pruebas de unidad — `tests/unidad/staging.test.ts`
-- Docs: sección *Staging* (solo nombres) en `.env.example`; sección *Entornos* y regla 4 ampliada en `docs/pm/contexto.md`; sección *Entorno de pruebas* en `README.md`
+## Defecto → fix → test
+| Defecto | Fix | Test (falla sin el fix) |
+| ------- | --- | ----------------------- |
+| **T-008-D01** (S1) — el objeto decodificado llegaba crudo a `.upload()` | Clase: **rutas de objetos y URLs de storage**. (1) Allowlist del objeto ya decodificado: segmentos `[A-Za-z0-9._-]+` separados por `/`, sin `.`, `..` ni vacíos; si no pasa, la copia se frena antes de escribir — `scripts/staging/logica.mts:250`, `:252`, `:322`. (2) Descarga, subida y reescritura se arman con la API `URL` desde el objeto validado y se comprueba el resultado (mismo origen, path exacto, sin query ni fragmento) — `logica.mts:262` (`armarUrlObjeto`), `:272`, `:278`, `:352`. (3) Cada foto se sube con un cliente de Storage cuyo `fetch` solo deja pasar `POST <staging>/storage/v1/object/fotos/<mismo objeto>`: valida la URL **final** que arma el SDK — `logica.mts:287`, `:301`; `scripts/staging/copiar.mts:91-99` | `tests/unidad/staging.test.ts` › "urlDeProd — allowlist del objeto (D01) › frena la copia con %s" (`%3F`, `%23`, `%25`, `%252e%252e`, `%252F`, espacio, `..%2F`, no ASCII, `:`); "urlSubida y verificarPeticionSubida (D01) › …" (5 casos, dos con el **SDK real** de supabase-js y HTTP falso: la subida legítima pasa con la URL exacta; `a?b.jpg` se bloquea antes de salir) |
+| **T-008-D03** (S1) — variables interpoladas en la cadena de conexión sin validar | Clase: **todo valor de entorno que termina en la conexión SQL o en una URL**. `STAGING_PROJECT_REF` `^[a-z]{20}$`; `STAGING_DB_HOST` `^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$` o `db.<ref>.supabase.co` exacto; las dos `NEXT_PUBLIC_SUPABASE_URL` tienen que ser `https://<ref>.supabase.co` (sin http ni puerto), así la guarda 4 siempre se puede evaluar — `logica.mts:117-122`, `:141`, `:154`. `pg` sigue recibiendo un objeto (sin strings). La `--db-url` del CLI se arma con la API `URL` y se comprueba después: `hostname`, `username = postgres.<ref>`, puerto, base, contraseña (`encodeURIComponent`) que vuelve igual, sin `search` ni `hash` — `logica.mts:550`. El CLI no hereda `PG*` ni `SUPABASE_*` — `:596`. Punto 3 (otras interpolaciones): `--verificar` interpolaba el nombre de secuencia devuelto por la base; ahora solo si es `public.<identificador simple>`, y la tabla va con `citarIdent` — `logica.mts:647`, `copiar.mts:198-210`. REST: `from()` recibe solo nombres de la lista fija `TABLAS` | `staging.test.ts` › "validarEntornos › rechaza STAGING_DB_HOST %s" (12 hosts: `/`, `?user=`, el de QA con `%70`, `#`, `@`, `:6543`, `%`, otro dominio, `localhost`, `db.` de otro ref, mayúsculas); "› rechaza STAGING_PROJECT_REF inválido: %s" (5); "› exige https://<ref>.supabase.co en las dos URLs…"; "armarComandoMigrar › el usuario efectivo de la URL final es postgres.<ref de staging>, sin parámetros (D03)"; "› urlDbStaging se niega a armar una URL que el parser leería distinto, aunque se saltee la guarda (D03)"; "› el proceso hijo no hereda variables SUPABASE_* ni PG*"; "compararTabla y siguienteValor › solo interpola nombres de secuencia public.<identificador simple>" |
+| **T-008-D02** — migrar no exige anon key ni service role | Sin cambio de código: **CA-8 enmendado por el PM** (brief §7) | Prueba de la enmienda: `staging.test.ts` › "validarEntornos › migrar no exige anon key ni service role, pero sí las guardas 1–4" (`:350`), sin modificar |
 
-## Trazabilidad
-| CA | Cómo se cumple | Test / evidencia |
-| -- | -------------- | ---------------- |
-| CA-1 | Lectura anon paginada de las 10 tablas, huérfanos descartados e informados, `truncate` + `insert … overriding system value` con los mismos `id`, padres antes que hijos | `staging.test.ts` › "filtrarHuerfanos › descarta hijos sin padre…", "leerPaginado › …", "armarInsert › conserva los id con overriding system value…", "armarSqlCopia › truncate primero, inserts de padres antes que hijos…". **Solo contra staging (PM):** `npm run staging:copiar -- --si && npm run staging:copiar -- --verificar` (compara fila a fila por pk prod-anon vs staging) |
-| CA-2 | Criterio de `rutaEnBucket`: origen exacto + prefijo `/storage/v1/object/public/fotos/`; se reescribe solo el origen; ruta insegura aborta | `staging.test.ts` › "urlDeProd › …" (7 casos: mayúsculas, puerto, `@`, `..`, `%2F..`, otro origen, basura), "reescribirUrl › deja byte a byte igual lo que no es de prod", "recolectarFotos y reescribirFilas › …". **Solo contra staging (PM):** `npm run staging:copiar -- --verificar` (falla si queda una URL de prod; GET a cada foto de staging exige 200) |
-| CA-3 | Prod: solo `createClient(prodUrl, anonKey)` + `.select()` (GET) y `fetch(urlPublica)` sin headers. No hay variable de escritura de prod ni `pg` hacia prod: el único `pg.Client` usa `config.staging.db` (`user = postgres.<STAGING_PROJECT_REF>`) | Revisión: `copiar.mts:54` (`cliente`), `:60` (`clientePg`), `:65`, `:83`, `:214`; `logica.mts:139` solo lee `NEXT_PUBLIC_SUPABASE_URL`/`ANON_KEY` de prod |
-| CA-4 | `validarEntornos` (1–4) corre antes de cualquier red; `--si` (5) se exige antes de la primera subida; sin `--si` imprime origen → destino, filas por tabla, huérfanos y fotos, y sale 1 | `staging.test.ts` › "validarEntornos › rechaza: %s" (tabla de decisión, 8 filas), "…rechaza cada variable faltante o en blanco…", "…no mezcla los archivos…", "parsearArgs › …". Evidencia local (sale antes de leer `.env*`): `node scripts/staging/copiar.mts --nada` → exit 2 |
-| CA-5 | Todas las fotos (`enParalelo`, el primer error corta) antes de `connect`; `begin` → todas las sentencias → `commit`, `rollback` ante cualquier error, en la misma conexión | `staging.test.ts` › "enParalelo › el primer error corta…", "armarSqlCopia › no abre ni cierra la transacción…". **Solo contra staging (PM):** forzar un fallo a mitad (p. ej. agregar temporalmente en staging un `check` que rechace una fila de `noticias`), correr `npm run staging:copiar -- --si` → debe salir 1 con "se hizo rollback" y `--verificar` debe mostrar staging igual que antes |
-| CA-6 | `truncate … restart identity cascade` + inserts con `id` fijos ⇒ mismo resultado; fotos con `upsert`; `setval(…, coalesce(max(id),0)+1, false)` en las 8 tablas con identidad | `staging.test.ts` › "armarTruncate y armarSetval › …", "armarSqlCopia › un setval por cada tabla con identidad, también las vacías". **Solo contra staging (PM):** correr `--si` dos veces, `--verificar` (incluye chequeo de secuencias: próximo > max(id)) y crear un registro desde el panel de staging |
-| CA-7 | `TABLAS` es una lista cerrada sin `admins` ni `auth`; el `truncate` solo nombra esas 10 (sus FKs entrantes son solo entre ellas) | `staging.test.ts` › "armarTruncate… › vacía las diez tablas de contenido…, sin admins", "armarSqlCopia › …no toca admins". **Solo contra staging (PM):** tras copiar, entrar a `/admin` del preview de staging |
-| CA-8 | `--db-url` armada solo desde `.env.staging.local` tras guardas 1–4; args extra de lista cerrada (`--dry-run`); el hijo no hereda `SUPABASE_*`; contraseña redactada al mostrar | `staging.test.ts` › "armarComandoMigrar › …" (3 casos), "validarEntornos › migrar no exige anon key ni service role, pero sí las guardas 1–4". **Solo contra staging (PM):** `npm run staging:migrar -- --dry-run` y luego `npm run staging:migrar` |
-| CA-9 | `.env.example` solo con nombres comentados; la service key se llama `STAGING_SERVICE_ROLE_KEY` (sin `NEXT_PUBLIC_`); en tests solo valores ficticios | `git diff origin/main -- .env.example`; pre-commit global de secretos pasó |
-| CA-10 | `contexto.md` › *Entornos* (dos entornos, staging primero con `staging:migrar`, después prod por Oliver, agentes sin scripts ni `db push` ni `.env*`) y regla 4; `README.md` › *Entorno de pruebas* | `git diff origin/main -- docs/pm/contexto.md README.md` |
+### Las regresiones fallan sin el fix
+Puse temporalmente la `logica.mts` de la ronda 1 (`cp` de una copia en el scratchpad, sin stash), corrí el archivo de pruebas nuevo y restauré (`cmp` idéntico):
+
+```
+$ npx vitest run tests/unidad/staging.test.ts   # con logica.mts de r1
+     × reconoce una URL del bucket de prod y saca el objeto y la URL de descarga 5ms
+     × frena la copia con %3F (query en la subida) 1ms
+     × frena la copia con %23 (fragmento en la subida) 0ms
+     × frena la copia con %25 (porcentaje literal) 0ms
+     × frena la copia con doble codificación de .. 0ms
+     × frena la copia con doble codificación de / 0ms
+     × frena la copia con espacio 0ms
+     × frena la copia con carácter no ASCII 0ms
+     × frena la copia con dos puntos 0ms
+     × la subida apunta a /storage/v1/object/fotos/<mismo objeto> en staging 0ms
+     × se niega a armar URLs de objetos fuera de la allowlist 0ms
+     × bloquea la petición si la URL final no es exactamente la esperada 0ms
+     × deja pasar la subida legítima que arma supabase-js 0ms
+     × bloquea antes de salir la subida que el SDK desviaría 0ms
+     × rechaza: ref distinto del host 0ms
+     × rechaza: host de staging que no es <ref>.supabase.co 0ms
+     × rechaza STAGING_DB_HOST aws-0-us-east-1.pooler.supabase.com/otra 0ms
+     × rechaza STAGING_DB_HOST aws-0-us-east-1.pooler.supabase.com?user=postgres.prodrefaaaaaaaaaaaaa 0ms
+     × rechaza STAGING_DB_HOST aws-0-us-east-1.pooler.supabase.com:5432/postgres?user=postgres.%70rodrefaaaaaaaaaaaaa&x= 0ms
+     × rechaza STAGING_DB_HOST aws-0-us-east-1.pooler.supabase.com#x 0ms
+     × rechaza STAGING_DB_HOST postgres.prodrefaaaaaaaaaaaaa@aws-0-us-east-1.pooler.supabase.com 0ms
+     × rechaza STAGING_DB_HOST aws-0-us-east-1.pooler.supabase.com:6543 0ms
+     × rechaza STAGING_DB_HOST aws-0-us-east-1.pooler.supabase.co%6d 0ms
+     × rechaza STAGING_DB_HOST aws-0-us-east-1.pooler.supabase.com.evil.example 0ms
+     × rechaza STAGING_DB_HOST pooler.evil.example 0ms
+     × rechaza STAGING_DB_HOST localhost 0ms
+     × rechaza STAGING_DB_HOST db.otrorefcccccccccccccc.supabase.co 0ms
+     × rechaza STAGING_DB_HOST AWS-0-US-EAST-1.POOLER.SUPABASE.COM 0ms
+     × rechaza STAGING_PROJECT_REF inválido: stagref 0ms
+     × rechaza STAGING_PROJECT_REF inválido: stagrefbbbbbbbbbbbbb1 1ms
+     × rechaza STAGING_PROJECT_REF inválido: Stagrefbbbbbbbbbbbbb 0ms
+     × rechaza STAGING_PROJECT_REF inválido: stagref-bbbbbbbbbbbb 0ms
+     × rechaza STAGING_PROJECT_REF inválido: stagrefbbbbbbbbbbbb2 0ms
+     × exige https://<ref>.supabase.co en las dos URLs (sin http ni puerto) 0ms
+     × el proceso hijo no hereda variables SUPABASE_* ni PG* 0ms
+     × urlDbStaging se niega a armar una URL que el parser leería distinto, aunque se saltee la guarda (D03) 0ms
+     × solo interpola nombres de secuencia public.<identificador simple> 0ms
+      Tests  37 failed | 47 passed (84)
+```
+Con el fix: `Tests  84 passed (84)`.
+
+Notas sobre esa salida:
+- "reconoce una URL del bucket…" falla por un cambio de forma: `UrlDeProd` ya no tiene `path`.
+- "rechaza: ref distinto del host" y "rechaza: host de staging que no es <ref>.supabase.co" fallan porque cambió el texto del mensaje. Las demás fallas son las regresiones de D01 y D03.
+- "el usuario efectivo…" **pasa** también con r1: es la propiedad positiva con una configuración válida. La regresión de D03 sobre el usuario es "urlDbStaging se niega…".
 
 ## Commits
 ```
+1cebf82 fix(storage): allowlist de objetos y conexión de staging armada y comprobada (T-008 r2)
+53c2a4d docs(pm): brief de fix T-008 ronda 2
+6f51545 docs(pm): QA T-008 r1 — FAIL
+b8f58c2 docs(pm): pruebas del PM contra staging — T-008 r1
+773e754 docs(pm): entrega del dev de T-008, ronda 1
 434db8a docs(db): documentar los dos entornos y el flujo staging → prod (T-008)
 2f207da feat(db): copiar prod a staging y migrar staging (T-008)
 c57dc40 docs(pm): brief T-008 — entorno de pruebas
 ```
-(`c57dc40` es el brief del PM; más el commit de esta entrega.)
+(más el commit de esta entrega)
 
 ## Verificación (salida real, recortada)
 ```
 $ npx next typegen && npx tsc --noEmit
 ✓ Types generated successfully
-tsc: 0 errores (exit 0)
+tsc exit=0
 
 $ npm run lint
 > eslint
@@ -46,34 +85,24 @@ lint exit=0   (0 errores, 0 warnings)
 
 $ npm test
  Test Files  12 passed (12)
-      Tests  284 passed (284)     ← 48 nuevas en staging.test.ts
+      Tests  320 passed (320)     ← 84 en staging.test.ts (48 en r1)
 ```
-Los scripts **no** se corrieron contra ningún entorno. Solo se ejecutaron los caminos que salen antes de leer `.env*` (argumento inválido → exit 2), para comprobar que Node 26 carga el grafo de módulos `.mts`.
+Los scripts no se corrieron contra ningún entorno. Solo se probaron los caminos que salen antes de leer `.env*` (argumento inválido → exit 2).
 
 ## Migraciones
 Ninguna
 
 ## Decisiones tomadas
-- `.mts` + `allowImportingTsExtensions` en `tsconfig.json` — porque Node (strip-only) exige la extensión en los imports y `.mts` fuerza ESM sin depender de la detección; alternativa descartada: un solo archivo con runner y lógica (los tests importarían un módulo con efectos). Toca `tsconfig.json`, que no estaba en *Archivos probables*.
-- Lectura de prod con supabase-js (`.select().order().range()`, GET) en vez de `fetch` crudo — porque maneja igual las claves legacy (JWT) y las nuevas `sb_publishable_`; sigue siendo REST GET con la anon key.
-- Conexión `pg` como objeto (`host/port/user/password/database` + `ssl: { rejectUnauthorized: false }`) en vez del string `postgresql://…` — equivalente a la URL del brief y evita codificar la contraseña. En `staging:migrar` sí se arma la URL (la pide el CLI), con `encodeURIComponent`.
-- `secciones` y `ajustes` también se truncan y se insertan — porque CA-1 pide "exactamente las filas de prod"; un upsert dejaría claves que solo existan en staging. Alternativa descartada: `insert … on conflict do update`.
-- `setval(seq, coalesce(max(id),0)+1, false)` — mismo efecto que "a max(id)" y no falla con la tabla vacía (`setval(…, 0)` es error).
-- La paginación corta con una página **vacía**, no con una corta — si `max_rows` del servidor es menor que 1000, una página corta no significa fin. Cuesta un GET extra por tabla.
-- Una URL de prod con ruta insegura (`..%2F`, `//`, `\`, mal codificada) **aborta** la copia en vez de dejarse igual — porque CA-2 exige que toda URL de prod quede en staging y subirla podría escribir en otra ruta.
-- Guarda extra dentro de la 4: `STAGING_DB_HOST` no puede mencionar el ref de prod (p. ej. `db.<ref-prod>.supabase.co`) — refuerza CA-3 sin costo.
-- La guarda 3 exige que el host de staging sea exactamente `<STAGING_PROJECT_REF>.supabase.co`; un dominio propio fallaría (hoy no hay).
-- `staging:migrar` solo acepta `--dry-run` como argumento extra y le pasa al hijo el entorno sin variables `SUPABASE_*` — para que nada (token, ref o contraseña de otro proyecto en la shell) pueda redirigir el push.
-- Sin `--si` el script **sí lee prod** (GET anon) para mostrar filas y fotos, como pide CA-4; no escribe nada y sale 1.
-- `--verificar` (solo lectura): lee staging por REST con la service key (GET) y compara fila a fila por pk solo las columnas que vinieron de prod; GET a cada foto de staging exige 200; secuencias en una transacción `read only`.
-- Las fotos se vuelven a subir en cada corrida (`upsert`), sin saltear las que ya existen — más simple e idempotente; más lento si hay muchas.
+- Validar la URL final de subida con un `fetch` propio (`global.fetch`) del cliente de supabase-js. Así se mantiene el camino de subida que el PM ya verificó con 21 fotos en r1, pero se comprueba la URL que de verdad sale. Alternativa descartada: reimplementar la subida con `fetch` directo a la API de Storage, con más superficie (headers y formato de clave).
+- La allowlist se aplica al objeto **decodificado**, como pide el brief. Un carácter permitido que llega codificado (`%2E`, `%41`) se acepta: la URL de staging se rearma canónica desde el objeto. Un `%2E` como segmento completo lo normaliza el parser `URL` antes de llegar (`fotos/%2E/a.jpg` → `fotos/a.jpg`), igual que hace `fetch` al bajarla. Por eso no hay caso de prueba para eso.
+- Agregué la exigencia `https://<ref>.supabase.co` para la URL de **prod**. Sin eso la guarda 4 se salteaba en silencio con un dominio propio (`refProd = null`).
+- `entornoHijo` también saca `PG*` (`PGUSER`, `PGHOST`, `PGSERVICE`…): el CLI de Postgres los lee como valores por defecto.
+- Ajusté en `.env.example` el formato esperado de `STAGING_PROJECT_REF` y `STAGING_DB_HOST` (solo nombres, sin valores).
 
 ## Fuera de alcance que vi (no tocado)
-- `truncate … cascade` vaciaría también cualquier tabla futura de staging que tenga FK hacia una tabla de contenido (hoy no hay ninguna). Si aparece una, conviene sumarla a `TABLAS` o quitar el `cascade` — `scripts/staging/logica.mts:424`
-- `npx supabase` no está en devDependencies: `staging:migrar` lo baja/pide confirmar en la primera corrida, igual que el `npx supabase db push` actual.
-- `README.md` está desactualizado fuera de esta tarea: *Publicar contenido* explica cargar por el panel de Supabase y *Pendiente* dice "Backoffice: login, CRUDs…", que ya existen — `README.md:62`, `README.md:166`
-- `contexto.md` › *Pruebas* sigue diciendo que `test:seguridad` corre contra prod; con staging podría correr ahí primero — `docs/pm/contexto.md`
-- La migración `0007` aborta sin `app.admin_email`; no afecta a staging (ya la tiene aplicada), pero un entorno nuevo desde cero la necesita — `supabase/migrations/0007_promover_admin.sql`
+- Con `STAGING_DB_HOST = db.<ref>.supabase.co`, que la allowlist acepta, el usuario sigue siendo `postgres.<ref>`, como exige el brief. En la conexión directa (sin pooler) Supabase espera `postgres`, así que probablemente falle la autenticación. No es un riesgo de seguridad, pero esa opción no sirve en la práctica: usar el pooler.
+- Los defectos de r1 cambian el camino de subida. La copia que corrió el PM en r1 (`pruebas-pm-r1.txt`) no cubre este HEAD: hay que volver a correr `npm run staging:copiar -- --si` y `-- --verificar`.
+- Siguen vigentes los hallazgos de r1: `cascade` frente a FKs futuras (`logica.mts`, `armarTruncate`), `npx supabase` fuera de devDependencies y README desactualizado.
 
 ## Preguntas / bloqueos
 - Ninguna.
