@@ -1,0 +1,23 @@
+# Pruebas del PM contra staging — T-008 ronda 1
+fecha: 2026-10-18 14:02:13 -0400
+HEAD código: 773e7544d3fbfa3debaee520f9c568c8118d83a7
+Entorno: prod (zfvyki…) solo lectura con anon key; staging (wwvjrr…) con service role / pooler. Claves y contraseñas no se registran.
+
+== CA-4 sin --si: muestra el plan y no escribe
+Filas: secciones 7, ajustes 9, miembros 11, logros 32, records 4, autos 1, auto_fotos 1, productos 0, producto_fotos 0, noticias 1
+Huérfanos: ninguno. Fotos a copiar: 21. "No se escribió nada."
+
+== CA-1/CA-2 copia real (--si): Fotos copiadas 21/21. Copia terminada.
+== --verificar: todas las tablas OK (conteos prod = staging), fotos 21/21 responden 200, secuencias = max(id)
+== CA-6 idempotencia: segunda copia --si + --verificar → "Staging coincide con prod."
+
+== Verificación independiente del PM (SQL directo, sin usar el script)
+CA-2  hosts de URLs de fotos en staging: wwvjrrxuwxdbifjixzyg.supabase.co → 21; host de prod → 0
+CA-7  admins en staging: 1; login password-grant del admin en staging: OK
+CA-6  insert en autos sin id (en transacción con rollback) → id 2 (max 1): sin choque de PK
+CA-3  conteos de prod por anon tras las copias: miembros 11, logros 32, records 4, autos 1, noticias 1 (sin cambios)
+
+== CA-8 staging:migrar
+--dry-run → "Remote database is up to date." contra staging (wwvjrr…)
+--linked  → "Argumento desconocido: --linked. Permitidos: --dry-run." (rechazado)
+La salida no contiene la contraseña de la base (comprobado con grep -F); la URL se imprime enmascarada.
