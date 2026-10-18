@@ -1,0 +1,74 @@
+# Gate PM — T-008 ronda 2
+fecha : 2026-10-18 14:13:25 -0400
+rama  : oliver132123/entorno-staging
+HEAD  : 3875c57861796bc33a0498acef75d7532bce2116
+base  : origin/main (38141fb)
+
+## Commits
+3875c57 docs(pm): pruebas del PM contra staging — T-008 r2
+ca7e1eb docs(pm): entrega del dev de T-008, ronda 2
+1cebf82 fix(storage): allowlist de objetos y conexión de staging armada y comprobada (T-008 r2)
+53c2a4d docs(pm): brief de fix T-008 ronda 2
+6f51545 docs(pm): QA T-008 r1 — FAIL
+b8f58c2 docs(pm): pruebas del PM contra staging — T-008 r1
+773e754 docs(pm): entrega del dev de T-008, ronda 1
+434db8a docs(db): documentar los dos entornos y el flujo staging → prod (T-008)
+2f207da feat(db): copiar prod a staging y migrar staging (T-008)
+c57dc40 docs(pm): brief T-008 — entorno de pruebas
+
+## Archivos
+ .env.example                           |  16 +
+ README.md                              |  30 ++
+ docs/pm/contexto.md                    |  25 +-
+ docs/pm/tablero.md                     |   1 +
+ docs/pm/tareas/T-008/brief-dev.md      | 291 ++++++++++++++
+ docs/pm/tareas/T-008/brief-qa.md       | 182 +++++++++
+ docs/pm/tareas/T-008/entrega-dev.md    | 108 ++++++
+ docs/pm/tareas/T-008/gate-r1.txt       |  66 ++++
+ docs/pm/tareas/T-008/pruebas-pm-r1.txt |  23 ++
+ docs/pm/tareas/T-008/pruebas-pm-r2.txt |  13 +
+ docs/pm/tareas/T-008/reporte-qa-r1.md  | 131 +++++++
+ package-lock.json                      | 174 +++++++++
+ package.json                           |   6 +-
+ scripts/staging/copiar.mts             | 282 ++++++++++++++
+ scripts/staging/entornos.mts           |  25 ++
+ scripts/staging/logica.mts             | 680 +++++++++++++++++++++++++++++++++
+ scripts/staging/migrar.mts             |  36 ++
+ tests/unidad/staging.test.ts           | 636 ++++++++++++++++++++++++++++++
+ tsconfig.json                          |   1 +
+ 19 files changed, 2723 insertions(+), 3 deletions(-)
+
+## typegen
+$ npx next typegen
+Generating route types...
+✓ Types generated successfully
+→ OK
+
+## tsc
+$ npx tsc --noEmit
+→ OK
+
+## lint
+$ npm run lint
+
+> lainfanteria-next@0.1.0 lint
+> eslint
+
+→ OK
+
+## unidad
+$ npm test
+
+> lainfanteria-next@0.1.0 test
+> vitest run
+
+
+ RUN  v4.1.11 /Users/oliverinfante/Code/lainfanteria-next-entorno-staging
+
+
+ Test Files  12 passed (12)
+      Tests  320 passed (320)
+   Start at  14:13:30
+   Duration  407ms (transform 584ms, setup 0ms, import 779ms, tests 315ms, environment 1ms)
+
+→ OK
