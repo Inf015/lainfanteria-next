@@ -12,7 +12,9 @@
     "test:seguridad": "vitest run --config vitest.seguridad.config.mts",
     "test:humo": "vitest run --config vitest.humo.config.mts",
     "test:navegador": "playwright test",
-    "test:todo": "npm run test && npm run test:seguridad && npm run test:humo"
+    "test:todo": "npm run test && npm run test:seguridad && npm run test:humo",
+    "staging:copiar": "node scripts/staging/copiar.mts",
+    "staging:migrar": "node scripts/staging/migrar.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.4",
@@ -25,11 +27,13 @@
   "devDependencies": {
     "@playwright/test": "1.63.0",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "dotenv": "^17.4.2",
     "eslint": "^9",
     "eslint-config-next": "16.3.1",
+    "pg": "^8.23.1",
     "typescript": "^5",
     "vitest": "^4.1.10"
   }
