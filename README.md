@@ -122,6 +122,36 @@ Por eso las pruebas mandan datos reales, con filtro, y exigen el código `42501`
 SITIO=http://localhost:3000 npm run test:humo
 ```
 
+## Entorno de pruebas
+
+Hay dos proyectos de Supabase: **prod** (el sitio real) y **staging** (para
+probar sin tocar datos reales). Los previews de Vercel apuntan a staging.
+
+Las credenciales de staging van en `.env.staging.local` (nombres en
+`.env.example`); `.env.local` sigue siendo el de prod.
+
+**Refrescar staging con el contenido de prod** (lo público: lo que ve la anon
+key, fotos incluidas):
+
+```bash
+npm run staging:copiar              # muestra qué va a hacer; no escribe nada
+npm run staging:copiar -- --si      # copia (pisa el contenido de staging)
+npm run staging:copiar -- --verificar  # compara prod y staging, solo lectura
+```
+
+Prod solo se lee. En staging se reemplazan las diez tablas de contenido en una
+sola transacción (si algo falla, queda como estaba); usuarios y `admins` no se
+tocan, así que el admin de staging sigue entrando. Correrlo de nuevo da el
+mismo resultado.
+
+**Migraciones:** primero a staging, después a prod.
+
+```bash
+npm run staging:migrar -- --dry-run # qué aplicaría
+npm run staging:migrar              # db push solo contra staging
+npx supabase db push                # prod (proyecto linkeado), cuando staging está bien
+```
+
 ## Deploy
 
 Vercel, conectado al repositorio: cada push a `main` despliega solo.

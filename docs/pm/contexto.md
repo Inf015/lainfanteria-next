@@ -28,8 +28,10 @@ tests/{unidad,seguridad,humo}/
 2. **Nunca** `git add -A` / `git add .` → stagear archivos por nombre.
 3. **Nunca** `git push`, `gh pr create`, `git push --force`, `git reset --hard`,
    ni `git stash` sin mensaje (el stash se comparte entre worktrees).
-4. **Nunca** `npx supabase db push` ni ejecutar SQL contra el Supabase remoto.
-   Las migraciones se escriben; las aplica Oliver.
+4. **Nunca** `npx supabase db push`, `npm run staging:migrar`,
+   `npm run staging:copiar` ni SQL contra **ningún** Supabase remoto (prod ni
+   staging). Las migraciones se escriben; las aplican el PM y Oliver (ver
+   *Entornos*).
 5. **Nunca** leer, crear ni modificar `.env*` con valores reales, ni poner
    secretos en código. La service role key **salta RLS**: jamás con prefijo
    `NEXT_PUBLIC_`, jamás en un Client Component.
@@ -40,6 +42,25 @@ tests/{unidad,seguridad,humo}/
    `admin`, `auth`, `storage`, `formato`, `seguridad`, `db`, `ci`.
 8. **Push a `main` despliega a producción** (Vercel). Por eso nada llega a
    `main` sin gate + QA + Oliver.
+
+## Entornos
+
+| Entorno | Proyecto Supabase | Quién lo usa | Credenciales |
+| ------- | ----------------- | ------------ | ------------ |
+| **prod** | el del sitio real (proyecto linkeado del CLI) | `main` en Vercel | `.env.local` |
+| **staging** | proyecto aparte, contenido copiado de prod | previews de Vercel, pruebas | `.env.staging.local` |
+
+- **Migraciones: primero staging, después prod.** `npm run staging:migrar`
+  (`db push --db-url` solo contra staging, nunca el proyecto linkeado) y,
+  cuando staging está bien, Oliver aplica a prod con `npx supabase db push`.
+- `npm run staging:copiar -- --si` refresca staging con lo público de prod
+  (tablas de contenido + fotos referenciadas). Prod solo se lee. No toca
+  `admins` ni `auth`. `--verificar` compara los dos en solo lectura.
+- **Los agentes no corren ninguno de los dos scripts** ni hacen `db push` a
+  ningún entorno remoto, y siguen sin leer ni tocar ningún `.env*` (salvo
+  `.env.example`, que solo lleva nombres). Los corre el PM en el gate.
+- La service role key de staging (`STAGING_SERVICE_ROLE_KEY`) salta RLS: solo
+  en `.env.staging.local`, nunca con prefijo `NEXT_PUBLIC_`, nunca en Vercel.
 
 ## Next.js 16 — no es el que conocés
 
