@@ -7,7 +7,7 @@
 | Base | `origin/main` |
 | Tipo | feat |
 | Migración | No |
-| Ronda | 1 |
+| Ronda | 2 — [`reporte-qa-r1.md`](reporte-qa-r1.md) |
 
 **Antes de empezar leé `docs/pm/contexto.md` entero.** Sus reglas ganan sobre
 este brief.
@@ -188,7 +188,54 @@ se aborta sin tocar la base de staging.
 
 ## 7. Defectos a corregir (solo rondas de fix)
 
-No aplica en ronda 1.
+Ronda 2. Leé `reporte-qa-r1.md` entero. **Cortado por clase, no por
+instancia** (README del kit): no arregles solo los ejemplos del reporte.
+
+| ID | Sev | Resumen | Esperado |
+| -- | --- | ------- | -------- |
+| **T-008-D01** | S1/P1 | La ruta del objeto se decodifica y llega cruda a `.upload()`: `%3F`, `%23` y `%252e%252e` cambian el objeto o el bucket de destino | Ver la **clase** abajo |
+| **T-008-D03** (del PM, sale del riesgo «sustitución del destino de migración» del reporte) | S1/P1 | `STAGING_DB_HOST` (y cualquier otra variable) se interpola en la cadena de conexión sin validar: `host…?user=postgres.<ref-prod>` podría cambiar el usuario y el proyecto efectivos | Ver la **clase** abajo |
+| **T-008-D02** | — | `staging:migrar` no exige `NEXT_PUBLIC_SUPABASE_ANON_KEY` de prod ni `STAGING_SERVICE_ROLE_KEY` | **CA-8 enmendado por el PM** (abajo). No requiere cambio de código; dejá el test como está y nombralo como prueba de la enmienda |
+
+**La clase de D01 y D03:** todo valor que viene de afuera (datos de prod,
+variables de entorno) y termina dentro de una URL, una ruta de storage o una
+cadena de conexión.
+
+1. **Rutas de objetos** — Allowlist estricta del nombre del objeto **después**
+   de decodificar: segmentos de `[A-Za-z0-9._-]+` separados por `/`, sin
+   segmentos `.`, `..` ni vacíos. Todo lo demás frena la copia antes de
+   escribir, como ya hace con las rutas inseguras. Además, verificá que la URL
+   final que arma la subida apunte a `/storage/v1/object/fotos/<mismo objeto>`
+   en el origen de staging.
+2. **Conexión SQL** — **Nada de concatenar strings.** Pasale a `pg` y al CLI
+   valores ya validados:
+   - `STAGING_DB_HOST`: allowlist exacta
+     `^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$` o `^db\.<ref>\.supabase\.co$`;
+   - `STAGING_PROJECT_REF`: `^[a-z]{20}$`;
+   - la contraseña, codificada con `encodeURIComponent` si va en una URL.
+
+   Al CLI, la URL armada con la API `URL` y comprobada después de armarla:
+   `hostname`, `username = postgres.<ref de staging>`, sin `search` ni
+   `hash`.
+3. **Revisá cualquier otra interpolación** del diff (URLs de REST, de storage,
+   de descarga) con el mismo criterio.
+
+Cada fix lleva su regresión, que falla sin el fix:
+- `%3F`, `%23`, `%25` y doble codificación en rutas;
+- host con `/`, `?`, `#`, `@`, `:` o `%`;
+- host de otro dominio;
+- ref inválido;
+- usuario efectivo de la URL final.
+
+**Enmienda de CA-8 (PM, 2026-10-18):** «`npm run staging:migrar` aplica las
+migraciones pendientes **solo** a staging. Exige las variables que usa:
+- de prod, `NEXT_PUBLIC_SUPABASE_URL`;
+- de staging, `NEXT_PUBLIC_SUPABASE_URL`, `STAGING_PROJECT_REF`,
+  `STAGING_DB_PASSWORD` y `STAGING_DB_HOST`.
+
+Aplica las guardas 2–4 de CA-4 y nunca usa el proyecto linkeado.» Motivo:
+exigir secretos que el comando no usa no protege nada y obliga a tenerlos a
+mano sin necesidad.
 
 ## 8. Definición de hecho
 
