@@ -7,7 +7,7 @@
 | Base | `origin/main` |
 | Tipo | feat |
 | Migración | No |
-| Ronda | 2 — [`reporte-qa-r1.md`](reporte-qa-r1.md) |
+| Ronda | 3 (última) — [`reporte-qa-r2.md`](reporte-qa-r2.md) |
 
 **Antes de empezar leé `docs/pm/contexto.md` entero.** Sus reglas ganan sobre
 este brief.
@@ -187,6 +187,35 @@ se aborta sin tocar la base de staging.
 - [ ] Seguridad y humo: nada nuevo.
 
 ## 7. Defectos a corregir (solo rondas de fix)
+
+### Ronda 3 (última del límite de 3)
+
+Leé `reporte-qa-r2.md`. D01, D02 y D03 quedaron FIXED: no los toques salvo que
+el fix de abajo los afecte.
+
+| ID | Sev | Resumen | Esperado |
+| -- | --- | ------- | -------- |
+| **T-008-D04** | S1/P2 | Un `bigint` fuera de `Number.MAX_SAFE_INTEGER` pierde precisión al pasar por `JSON.parse`: el INSERT lleva otro `id` y `--verificar` no lo detecta | Ver la **clase** abajo |
+
+**La clase:** todo valor entero de la base que pasa por JavaScript como `number`
+(PK, FK, `orden` y cualquier otro entero).
+
+- **Decisión del PM:** **abortar, no representar como texto.** Antes de escribir
+  nada (ni fotos ni SQL), si algún valor entero de las tablas copiadas no es
+  `Number.isSafeInteger`, la copia termina con código ≠ 0. El mensaje dice qué
+  tabla, qué columna y qué `id`. `--verificar` aplica la misma comprobación y
+  da FALLA si la encuentra.
+- **Por qué:** los `id` reales están en las decenas y una identidad no llega a
+  2^53. Abortar convierte una corrupción silenciosa en un error visible con un
+  cambio chico. Pasar todo a texto es un cambio grande para un caso que no
+  ocurre.
+- **Regresiones** que fallan sin el fix: `2^53 − 1` pasa; `2^53 + 1` aborta,
+  también en una FK; un entero negativo seguro pasa.
+- **No toques el resto del diseño.** Los riesgos que el reporte deja sin
+  evidencia (rollback de storage, snapshot, `cascade`, conexión directa) quedan
+  como reservas en el PR.
+
+### Ronda 2
 
 Ronda 2. Leé `reporte-qa-r1.md` entero. **Cortado por clase, no por
 instancia** (README del kit): no arregles solo los ejemplos del reporte.
